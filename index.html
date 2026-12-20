@@ -1,0 +1,1034 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 脳構造・神経経路ビジュアライザー</title>
+    <meta name="claude:search" content="大脳基底核・辺縁系・脳幹の主要構造と、ドパミン・セロトニン・ノルアドレナリン・アセチルコリンの投射経路を3Dで回転・拡大して見られる教育用ビューア。経路ごとに表示を切り替え、信号の流れをアニメーションで確認し、各部位の機能解説を読める。暗い背景に発光する経路を描いた神経解剖アトラス風の模式図。">
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & Noto Sans JP -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- Three.js & OrbitControls (r128) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans JP', sans-serif;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #090d16;
+            color: #e2e8f0;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            outline: none;
+        }
+        /* カスタムスクロールバー */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(15, 23, 42, 0.3);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(100, 116, 139, 0.5);
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(148, 163, 184, 0.8);
+        }
+        /* レンジスライダーのスタイリング */
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            height: 4px;
+            border-radius: 2px;
+            background: #334155;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 14px;
+            width: 14px;
+            border-radius: 50%;
+            background: #38bdf8;
+            margin-top: -5px;
+            cursor: pointer;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+            transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+        /* 3Dラベル用スタイル */
+        .brain-label {
+            position: absolute;
+            pointer-events: none;
+            transform: translate(-50%, -50%);
+            transition: opacity 0.15s ease;
+            z-index: 10;
+        }
+        .brain-label-inner {
+            background: rgba(9, 13, 22, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            backdrop-filter: blur(6px);
+            padding: 2px 8px;
+            border-radius: 9999px;
+            font-size: 11px;
+            font-weight: 500;
+            white-space: nowrap;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+        }
+        .brain-label-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .tab-btn.active {
+            background-color: rgba(14, 165, 233, 0.2);
+            color: #38bdf8;
+            border-color: rgba(56, 189, 248, 0.5);
+        }
+    </style>
+</head>
+<body class="relative w-screen h-screen overflow-hidden bg-slate-950">
+
+    <!-- 3Dキャンバスコンテナ -->
+    <div id="canvas-container" class="absolute inset-0 w-full h-full"></div>
+
+    <!-- 3D追従ラベルレイヤー -->
+    <div id="labels-container" class="absolute inset-0 pointer-events-none overflow-hidden"></div>
+
+    <!-- 左側コントロールパネル -->
+    <aside class="absolute top-3 left-3 bottom-3 w-80 sm:w-[340px] max-w-[calc(100vw-24px)] flex flex-col bg-slate-900/80 backdrop-blur-xl border border-slate-700/60 rounded-2xl shadow-2xl z-20 overflow-hidden transition-transform duration-300" id="sidebar">
+        <!-- ヘッダー -->
+        <div class="p-3.5 border-b border-slate-700/60 flex items-center justify-between bg-slate-900/60">
+            <div>
+                <h1 class="text-sm sm:text-base font-bold text-white tracking-tight flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]"></span>
+                    3D 脳構造・神経経路
+                </h1>
+                <p class="text-[11px] text-slate-400 mt-0.5">大脳基底核・辺縁系・モノアミン／コリン経路</p>
+                <p class="text-[10px] text-slate-500 mt-0.5">※教育用の模式図。形状・位置は実際の解剖座標ではありません</p>
+            </div>
+            <button id="toggle-sidebar-btn" class="md:hidden p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white" title="パネルを閉じる">
+                ✕
+            </button>
+        </div>
+
+        <!-- 共通コントロール（透過率・ラベル・アニメーション） -->
+        <div class="p-3 border-b border-slate-700/50 bg-slate-800/30 space-y-2.5">
+            <div>
+                <div class="flex justify-between items-center mb-1">
+                    <label for="cortex-opacity" class="text-[11px] font-medium text-slate-300">大脳皮質の不透明度</label>
+                    <span id="opacity-value" class="text-[11px] font-mono text-sky-400">15%</span>
+                </div>
+                <input type="range" id="cortex-opacity" min="0" max="1" step="0.01" value="0.15" class="w-full">
+            </div>
+            <div class="flex items-center justify-between gap-2 pt-1">
+                <label class="flex items-center gap-2 cursor-pointer text-[11px] text-slate-300">
+                    <input type="checkbox" id="toggle-labels" class="sr-only peer" checked>
+                    <div class="w-8 h-4 bg-slate-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-sky-500 relative"></div>
+                    <span>3Dラベル</span>
+                </label>
+                <button id="btn-toggle-anim" class="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 transition flex items-center gap-1.5">
+                    <span id="anim-icon">⏸</span>
+                    <span id="anim-text">信号を一時停止</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- タブ切り替え -->
+        <div class="grid grid-cols-2 gap-1.5 p-2.5 border-b border-slate-700/50 bg-slate-900/40">
+            <button id="tab-pathways" class="tab-btn active py-1.5 text-xs font-semibold rounded-lg border border-slate-700/60 text-slate-300 hover:text-white transition">
+                ⚡ 神経経路 (12)
+            </button>
+            <button id="tab-structures" class="tab-btn py-1.5 text-xs font-semibold rounded-lg border border-slate-700/60 text-slate-300 hover:text-white transition">
+                🧠 脳構造 (18)
+            </button>
+        </div>
+
+        <!-- スクロールエリア -->
+        <div class="flex-1 overflow-y-auto p-3 space-y-3">
+
+            <!-- 神経経路タブコンテンツ -->
+            <div id="panel-pathways" class="space-y-2.5">
+                <div class="grid grid-cols-2 gap-1.5">
+                    <button id="btn-pathways-on" class="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">経路を全表示</button>
+                    <button id="btn-pathways-off" class="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">経路を全非表示</button>
+                </div>
+                <div id="pathway-list" class="space-y-1.5"></div>
+            </div>
+
+            <!-- 脳構造タブコンテンツ -->
+            <div id="panel-structures" class="hidden space-y-2.5">
+                <div class="grid grid-cols-3 gap-1.5">
+                    <button id="btn-struct-all" class="px-1.5 py-1.5 text-[11px] font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">すべて表示</button>
+                    <button id="btn-struct-deep" class="px-1.5 py-1.5 text-[11px] font-medium rounded-lg bg-sky-900/50 hover:bg-sky-800/60 text-sky-200 border border-sky-700/60 transition">深部のみ</button>
+                    <button id="btn-struct-off" class="px-1.5 py-1.5 text-[11px] font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">全非表示</button>
+                </div>
+                <div id="structure-list" class="space-y-1.5"></div>
+            </div>
+
+        </div>
+
+        <!-- 解説カード（下部固定） -->
+        <div id="info-panel" class="p-3 border-t border-slate-700/60 bg-slate-900/95 min-h-[140px] flex flex-col justify-center">
+            <div id="info-default" class="text-[11px] text-slate-400 text-center py-2 leading-relaxed">
+                リストの項目にホバーまたはクリックすると、<br>該当する部位・経路が発光し機能解説が表示されます。
+            </div>
+            <div id="info-content" class="hidden space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span id="info-color-dot" class="w-3 h-3 rounded-full flex-shrink-0"></span>
+                        <h3 id="info-title" class="text-xs sm:text-sm font-bold text-white leading-tight truncate"></h3>
+                    </div>
+                    <span id="info-badge" class="hidden px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-800 text-sky-300 border border-slate-700 flex-shrink-0"></span>
+                </div>
+                <p id="info-en" class="text-[10px] text-slate-400 font-medium pl-5"></p>
+                <div id="info-route" class="hidden text-[10px] text-amber-300/90 bg-slate-800/70 px-2 py-1 rounded border border-slate-700/50 mt-1"></div>
+                <p id="info-desc" class="text-[11px] text-slate-200 leading-relaxed pt-0.5"></p>
+            </div>
+        </div>
+    </aside>
+
+    <!-- モバイル用パネル開くボタン -->
+    <button id="open-sidebar-btn" class="hidden md:hidden absolute top-3 left-3 z-10 px-3 py-2 rounded-xl bg-slate-900/80 backdrop-blur border border-slate-700 text-white text-xs font-medium shadow-lg">
+        ☰ メニュー
+    </button>
+
+    <!-- 右下 カメラ視点リセットバー -->
+    <div class="absolute bottom-3 right-3 z-20 flex flex-wrap gap-1.5 bg-slate-900/80 backdrop-blur-xl p-1.5 rounded-xl border border-slate-700/60 shadow-2xl">
+        <button data-view="reset" class="view-btn px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800/80 hover:bg-sky-600/80 text-slate-200 hover:text-white transition">リセット</button>
+        <button data-view="front" class="view-btn px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800/80 hover:bg-sky-600/80 text-slate-200 hover:text-white transition">正面</button>
+        <button data-view="side" class="view-btn px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800/80 hover:bg-sky-600/80 text-slate-200 hover:text-white transition">側面</button>
+        <button data-view="top" class="view-btn px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800/80 hover:bg-sky-600/80 text-slate-200 hover:text-white transition">上面</button>
+    </div>
+
+    <!-- 右上 操作ヒント -->
+    <div class="hidden sm:flex absolute top-3 right-3 z-10 items-center gap-3 px-3 py-1.5 rounded-xl bg-slate-900/65 backdrop-blur-md border border-slate-700/40 text-[11px] text-slate-300 pointer-events-none">
+        <span><strong class="text-sky-400">左ドラッグ:</strong> 360°回転</span>
+        <span><strong class="text-sky-400">ホイール:</strong> ズーム</span>
+        <span><strong class="text-sky-400">右ドラッグ:</strong> パン</span>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. 解剖学的構造データ（18部位）
+        // ==========================================
+        const STRUCTURES_DATA = [
+            {
+                id: 'cortex', name: '大脳皮質（左右半球）', en: 'Cerebral Cortex',
+                color: 0x94a3b8, hex: '#94a3b8', visible: true, labelPos: [0, 3.8, 0],
+                desc: '脳の外側を覆う灰白質層。思考、言語、記憶、意識、感覚処理、随意運動の制御など高次脳機能を担います。'
+            },
+            {
+                id: 'caudate', name: '尾状核', en: 'Caudate Nucleus',
+                color: 0x38bdf8, hex: '#38bdf8', visible: true, labelPos: [1.5, 1.5, 1.4],
+                desc: '大脳基底核の一部でC字型の構造。被殻とともに線条体を構成し、運動計画や習慣形成に関わります。'
+            },
+            {
+                id: 'putamen', name: '被殻', en: 'Putamen',
+                color: 0xf43f5e, hex: '#f43f5e', visible: true, labelPos: [2.35, 0.2, 0.5],
+                desc: '尾状核の外側にあるレンズ状構造。運動の調節や運動学習において中心的な役割を果たします。'
+            },
+            {
+                id: 'globus', name: '淡蒼球', en: 'Globus Pallidus',
+                color: 0xfb923c, hex: '#fb923c', visible: true, labelPos: [1.45, -0.1, 0.2],
+                desc: '被殻の内側に位置する大脳基底核の主要出力部。不要な運動を抑制し滑らかな動作を実現します。'
+            },
+            {
+                id: 'thalamus', name: '視床', en: 'Thalamus',
+                color: 0xfacc15, hex: '#facc15', visible: true, labelPos: [0.95, 0.35, -0.4],
+                desc: '嗅覚を除くほぼすべての感覚情報を大脳皮質へ中継する「感覚の中継ステーション」です。'
+            },
+            {
+                id: 'hippocampus', name: '海馬', en: 'Hippocampus',
+                color: 0x34d399, hex: '#34d399', visible: true, labelPos: [1.9, -1.0, -1.1],
+                desc: '新しい記憶（エピソード記憶）の形成や空間ナビゲーションに不可欠な大脳辺縁系の構造です。'
+            },
+            {
+                id: 'amygdala', name: '扁桃体', en: 'Amygdala',
+                color: 0xc084fc, hex: '#c084fc', visible: true, labelPos: [1.75, -1.25, 0.75],
+                desc: '恐怖・不安・喜びなどの情動処理や、情動を伴う記憶の形成に関与します。'
+            },
+            {
+                id: 'corpus', name: '脳梁', en: 'Corpus Callosum',
+                color: 0xf1f5f9, hex: '#f1f5f9', visible: true, labelPos: [0, 2.05, 0.2],
+                desc: '左右の大脳半球を連結する巨大な神経線維束。左右の脳の協調的な情報伝達を可能にします。'
+            },
+            {
+                id: 'cerebellum', name: '小脳', en: 'Cerebellum',
+                color: 0xfb7185, hex: '#fb7185', visible: true, labelPos: [0, -1.9, -3.2],
+                desc: '大脳の後下部に位置し、運動の協調、バランス維持、姿勢制御、運動学習を司ります。'
+            },
+            {
+                id: 'brainstem', name: '脳幹（中脳・橋・延髄）', en: 'Brainstem',
+                color: 0x2dd4bf, hex: '#2dd4bf', visible: true, labelPos: [0, -3.1, -1.1],
+                desc: '呼吸・心拍・血圧など生命維持に不可欠な自律神経機能を制御する幹状の構造です。'
+            },
+            // --- 神経経路の主要起始核・中継核 ---
+            {
+                id: 'sn', name: '黒質', en: 'Substantia Nigra',
+                color: 0xeab308, hex: '#eab308', visible: true, labelPos: [0.65, -0.95, -0.65],
+                desc: '中脳に位置するドパミン作動性ニューロンの起始核。黒質線条体路を介して運動制御を担い、変性するとパーキンソン病を発症します。'
+            },
+            {
+                id: 'vta', name: '腹側被蓋野 (VTA)', en: 'Ventral Tegmental Area',
+                color: 0xf97316, hex: '#f97316', visible: true, labelPos: [0.15, -1.05, -0.45],
+                desc: '中脳の内側部に位置するドパミン神経の起始核。報酬系（中脳辺縁系路）や認知機能（中脳皮質路）を司ります。'
+            },
+            {
+                id: 'nacc', name: '側坐核', en: 'Nucleus Accumbens',
+                color: 0xfda4af, hex: '#fda4af', visible: true, labelPos: [0.85, 0.05, 1.55],
+                desc: '大脳基底核の腹側線条体に属し、快感・意欲・報酬学習・依存症の中枢として機能します。'
+            },
+            {
+                id: 'drn', name: '背側縫線核 (DRN)', en: 'Dorsal Raphe Nucleus',
+                color: 0x06b6d4, hex: '#06b6d4', visible: true, labelPos: [0, -1.05, -0.78],
+                desc: '中脳上部・背側に位置する最大のセロトニン神経起始核。前頭前野・線条体・扁桃体へ投射し、気分や不安・衝動性の制御に関わります。'
+            },
+            {
+                id: 'mrn', name: '正中縫線核 (MRN)', en: 'Median Raphe Nucleus',
+                color: 0x0284c7, hex: '#0284c7', visible: true, labelPos: [0, -1.55, -0.82],
+                desc: '中脳下部〜橋上部の正中部に位置するセロトニン神経起始核。主に海馬や中隔へ投射し、記憶・ストレス適応や海馬シータ波の制御を担います。'
+            },
+            {
+                id: 'nrm', name: '大縫線核 (NRM)', en: 'Nucleus Raphe Magnus',
+                color: 0x0ea5e9, hex: '#0ea5e9', visible: true, labelPos: [0, -2.55, -1.08],
+                desc: '延髄に位置する尾側縫線核群の代表的核。脊髄後角へ下行性に投射し、痛みの伝達を抑える「下行性疼痛抑制系」の中枢として働きます。'
+            },
+            {
+                id: 'lc', name: '青斑核', en: 'Locus Coeruleus',
+                color: 0x10b981, hex: '#10b981', visible: true, labelPos: [0.45, -1.6, -1.25],
+                desc: '橋の背側部に位置するノルアドレナリン神経の起始核。覚醒、注意集中、ストレス応答、下行性疼痛抑制を制御します。'
+            },
+            {
+                id: 'nbm', name: 'マイネルト基底核', en: 'Nucleus Basalis of Meynert',
+                color: 0xa855f7, hex: '#a855f7', visible: true, labelPos: [0.95, -0.35, 0.8],
+                desc: '前脳基底部にあるアセチルコリン神経の起始核 (Ch4)。大脳新皮質全体と扁桃体へ広く投射し、注意・記憶・学習に重要で、アルツハイマー型認知症で顕著に障害されます。'
+            }
+        ];
+
+        // ==========================================
+        // 2. 神経経路データ（細分化・12経路）
+        // ==========================================
+        const PATHWAY_GROUPS = [
+            { id: 'dopamine', name: 'ドパミン作動性経路', hex: '#facc15' },
+            { id: 'serotonin', name: 'セロトニン作動性経路（細分化）', hex: '#22d3ee' },
+            { id: 'noradrenaline', name: 'ノルアドレナリン作動性経路（細分化）', hex: '#34d399' },
+            { id: 'acetylcholine', name: 'コリン作動性経路', hex: '#c084fc' }
+        ];
+
+        const PATHWAYS_DATA = [
+            // --- ドパミン作動性経路 (4本) ---
+            {
+                id: 'nigrostriatal',
+                group: 'dopamine',
+                name: '黒質線条体路',
+                en: 'Nigrostriatal Pathway',
+                neurotransmitter: 'ドパミン',
+                color: 0xfacc15, hex: '#facc15',
+                visible: true,
+                routeText: '黒質 (中脳) → 線条体 (尾状核・被殻)',
+                desc: '随意運動の開始・調節を担う主要経路。この経路のドパミン神経が変性・脱落すると、パーキンソン病（振戦・無動・筋強剛）を引き起こします。'
+            },
+            {
+                id: 'mesolimbic',
+                group: 'dopamine',
+                name: '中脳辺縁系路',
+                en: 'Mesolimbic Pathway',
+                neurotransmitter: 'ドパミン',
+                color: 0xfb923c, hex: '#fb923c',
+                visible: false,
+                routeText: '腹側被蓋野 (VTA) → 側坐核・扁桃体・海馬',
+                desc: '報酬予測・動機づけ・情動を司る「報酬系」の中心で、薬物依存と深く関連します。統合失調症の陽性症状は古典的にこの経路の過活動で説明されてきましたが、PET研究ではシナプス前ドパミン合成能の亢進は辺縁線条体よりも連合線条体（背側）で顕著とされます。'
+            },
+            {
+                id: 'mesocortical',
+                group: 'dopamine',
+                name: '中脳皮質路',
+                en: 'Mesocortical Pathway',
+                neurotransmitter: 'ドパミン',
+                color: 0xf87171, hex: '#f87171',
+                visible: false,
+                routeText: '腹側被蓋野 (VTA) → 前頭前野',
+                desc: 'ワーキングメモリ、注意、意思決定などの高次認知機能を制御します。機能低下は統合失調症の陰性症状（意欲低下など）に関与します。'
+            },
+            {
+                id: 'tuberoinfundibular',
+                group: 'dopamine',
+                name: '隆起漏斗路',
+                en: 'Tuberoinfundibular Pathway',
+                neurotransmitter: 'ドパミン',
+                color: 0xd97706, hex: '#d97706',
+                visible: false,
+                routeText: '視床下部 (弓状核) → 下垂体',
+                desc: '下垂体前葉からのプロラクチン分泌を抑制する内分泌経路。抗精神病薬による遮断は高プロラクチン血症の原因となります。'
+            },
+            // --- セロトニン作動性経路 (細分化・3本) ---
+            {
+                id: 'drn_pfc_limbic',
+                group: 'serotonin',
+                name: '背側縫線核 → 前頭前野・線条体・扁桃体路',
+                en: 'DRN → PFC / Striatum / Amygdala',
+                neurotransmitter: 'セロトニン',
+                color: 0x22d3ee, hex: '#22d3ee',
+                visible: false,
+                routeText: '背側縫線核 (中脳上部) → 前頭前野・線条体・扁桃体',
+                desc: '気分、不安、衝動性の制御を担う中枢経路。うつ病や強迫性障害、パニック障害と深く関連し、SSRI（選択的セロトニン再取り込み阻害薬）の主な標的となります。'
+            },
+            {
+                id: 'mrn_hippo',
+                group: 'serotonin',
+                name: '正中縫線核 → 海馬・中隔路',
+                en: 'MRN → Hippocampus / Septum',
+                neurotransmitter: 'セロトニン',
+                color: 0x0284c7, hex: '#0284c7',
+                visible: false,
+                routeText: '正中縫線核 (中脳下部〜橋上部) → 海馬・中隔',
+                desc: '記憶の整理、ストレス適応、海馬シータ波の制御に関わります。慢性ストレスに対するレジリエンス（回復力）や抗うつ作用に寄与します。'
+            },
+            {
+                id: 'nrm_spinal',
+                group: 'serotonin',
+                name: '大縫線核 → 脊髄下行路',
+                en: 'NRM → Spinal Cord (Descending)',
+                neurotransmitter: 'セロトニン',
+                color: 0x38bdf8, hex: '#38bdf8',
+                visible: false,
+                routeText: '大縫線核 (延髄) → 脊髄後角',
+                desc: '脳から脊髄へ下行して痛覚の伝達を遮断する「下行性疼痛抑制系」。慢性疼痛や神経障害性疼痛の治療においてSNRIや三環系抗うつ薬が効く根拠の一つです。'
+            },
+            // --- ノルアドレナリン作動性経路 (細分化・4本) ---
+            {
+                id: 'lc_pfc',
+                group: 'noradrenaline',
+                name: '青斑核 → 前頭前野路',
+                en: 'LC → Prefrontal Cortex',
+                neurotransmitter: 'ノルアドレナリン',
+                color: 0x34d399, hex: '#34d399',
+                visible: false,
+                routeText: '青斑核 (橋背側) → 前頭前野',
+                desc: '注意力、集中力、ワーキングメモリ、実行機能を最適化します。機能低下はADHD（注意欠如・多動症）やうつ病の集中力低下に関連し、SNRIやアトモキセチンの標的です。'
+            },
+            {
+                id: 'lc_limbic',
+                group: 'noradrenaline',
+                name: '青斑核 → 辺縁系路',
+                en: 'LC → Amygdala / Hippocampus',
+                neurotransmitter: 'ノルアドレナリン',
+                color: 0x10b981, hex: '#10b981',
+                visible: false,
+                routeText: '青斑核 (橋背側) → 扁桃体・海馬',
+                desc: '情動を伴う記憶の強化、不安、恐怖条件付け、ストレス反応を制御します。過剰な活動はPTSD（心的外傷後ストレス障害）やパニック発作に関与します。'
+            },
+            {
+                id: 'lc_cortex_thal',
+                group: 'noradrenaline',
+                name: '青斑核 → 視床・大脳皮質全体路',
+                en: 'LC → Thalamus / Diffuse Cortex',
+                neurotransmitter: 'ノルアドレナリン',
+                color: 0x6ee7b7, hex: '#6ee7b7',
+                visible: false,
+                routeText: '青斑核 (橋背側) → 視床・大脳皮質全体',
+                desc: '脳全体の覚醒レベルの維持や、睡眠と覚醒の切り替えを司る「上行性網様体賦活系」の重要構成要素。危険察知時の素早い覚醒を促します。'
+            },
+            {
+                id: 'lc_spinal',
+                group: 'noradrenaline',
+                name: '青斑核 → 脊髄下行路',
+                en: 'LC → Spinal Cord (Descending)',
+                neurotransmitter: 'ノルアドレナリン',
+                color: 0x059669, hex: '#059669',
+                visible: false,
+                routeText: '青斑核 (橋背側) → 脊髄後角・側角',
+                desc: '大縫線核とともに「下行性疼痛抑制系」を構成し、痛みのコントロールや交感神経系（自律神経）の調節を担います。SNRIや三環系抗うつ薬の鎮痛作用に直結します。'
+            },
+            // --- コリン作動性経路 (1本) ---
+            {
+                id: 'cholinergic',
+                group: 'acetylcholine',
+                name: 'マイネルト基底核 → 大脳皮質・扁桃体路',
+                en: 'Cholinergic Pathway',
+                neurotransmitter: 'アセチルコリン',
+                color: 0xc084fc, hex: '#c084fc',
+                visible: false,
+                routeText: 'マイネルト基底核 (Ch4) → 大脳皮質全体・扁桃体',
+                desc: '注意、記憶の形成、学習に不可欠な経路。海馬へのコリン作動性入力は主に内側中隔核・対角帯核 (Ch1–2) から脳弓経由で届きます。アルツハイマー型認知症ではマイネルト基底核のニューロンが早期から脱落し、コリンエステラーゼ阻害薬の根拠となっています。'
+            }
+        ];
+
+        // ==========================================
+        // 3. Three.js シーン初期化
+        // ==========================================
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+
+        const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+        const DEFAULT_CAM_POS = new THREE.Vector3(8.5, 4.2, 9.8);
+        camera.position.copy(DEFAULT_CAM_POS);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.15;
+        container.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.06;
+        controls.minDistance = 4;
+        controls.maxDistance = 26;
+        controls.target.set(0, 0, -0.2);
+
+        // ライティング
+        scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+        const mainLight = new THREE.DirectionalLight(0xffffff, 0.9);
+        mainLight.position.set(10, 14, 10);
+        scene.add(mainLight);
+        const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.45);
+        fillLight.position.set(-10, 5, -8);
+        scene.add(fillLight);
+        const rimLight = new THREE.DirectionalLight(0xf43f5e, 0.25);
+        rimLight.position.set(0, -10, 5);
+        scene.add(rimLight);
+
+        // グループ管理
+        const brainGroups = {};
+        const structureMeshes = {};
+        const pathwayGroups = {};
+        const pathwayMeshes = {};
+        const pathwayParticles = []; // { curve, mesh, t, speed, pathwayId }
+
+        STRUCTURES_DATA.forEach(s => {
+            const g = new THREE.Group();
+            g.visible = s.visible;
+            brainGroups[s.id] = g;
+            structureMeshes[s.id] = [];
+            scene.add(g);
+        });
+
+        PATHWAYS_DATA.forEach(p => {
+            const g = new THREE.Group();
+            g.visible = p.visible;
+            pathwayGroups[p.id] = g;
+            pathwayMeshes[p.id] = [];
+            scene.add(g);
+        });
+
+        function addStructMesh(id, geo, mat, pos, rot, scale) {
+            const m = new THREE.Mesh(geo, mat);
+            if (pos) m.position.set(...pos);
+            if (rot) m.rotation.set(...rot);
+            if (scale) m.scale.set(...scale);
+            brainGroups[id].add(m);
+            structureMeshes[id].push(m);
+            return m;
+        }
+
+        function createStdMat(color, roughness = 0.35, metalness = 0.1) {
+            return new THREE.MeshStandardMaterial({ color, roughness, metalness, emissive: 0x000000, emissiveIntensity: 0 });
+        }
+
+        // ==========================================
+        // 4. 脳構造ジオメトリ構築
+        // ==========================================
+        const cortexMat = new THREE.MeshPhysicalMaterial({
+            color: 0xcbd5e1, roughness: 0.28, metalness: 0.05,
+            transparent: true, opacity: 0.15, depthWrite: false, side: THREE.DoubleSide
+        });
+
+        function displaceCortex(geo) {
+            const pos = geo.attributes.position;
+            const v = new THREE.Vector3();
+            for (let i = 0; i < pos.count; i++) {
+                v.fromBufferAttribute(pos, i);
+                const n = Math.sin(v.x * 3.5) * Math.cos(v.y * 3.2) * Math.sin(v.z * 2.8) * 0.12;
+                v.multiplyScalar(1 + n);
+                pos.setXYZ(i, v.x, v.y, v.z);
+            }
+            geo.computeVertexNormals();
+            return geo;
+        }
+
+        [-1, 1].forEach(side => {
+            addStructMesh('cortex', displaceCortex(new THREE.SphereGeometry(2.6, 48, 36)), cortexMat, [side * 1.45, 0.75, 0.0], null, [0.78, 1.08, 1.55]);
+            addStructMesh('cortex', displaceCortex(new THREE.SphereGeometry(1.3, 32, 24)), cortexMat, [side * 2.1, -0.7, 0.2], [0.2, 0, 0], [0.85, 0.72, 1.45]);
+
+            // 尾状核（C字型）
+            const cCurve = new THREE.CatmullRomCurve3([
+                new THREE.Vector3(side * 0.75, 0.7, 1.9), new THREE.Vector3(side * 0.95, 1.45, 1.0),
+                new THREE.Vector3(side * 1.05, 1.45, -0.4), new THREE.Vector3(side * 1.25, 0.95, -1.7),
+                new THREE.Vector3(side * 1.65, -0.1, -1.8), new THREE.Vector3(side * 1.85, -0.85, -0.5),
+                new THREE.Vector3(side * 1.75, -1.1, 0.55)
+            ]);
+            const cMat = createStdMat(0x38bdf8, 0.3, 0.15);
+            addStructMesh('caudate', new THREE.TubeGeometry(cCurve, 48, 0.22, 16, false), cMat);
+            addStructMesh('caudate', new THREE.SphereGeometry(0.46, 24, 24), cMat, [side * 0.8, 0.68, 1.75], null, [0.9, 1.15, 1.25]);
+
+            // 被殻・淡蒼球・視床
+            addStructMesh('putamen', new THREE.SphereGeometry(0.75, 32, 24), createStdMat(0xf43f5e), [side * 1.95, 0.15, 0.45], [0.15, side * -0.15, 0], [0.65, 1.05, 1.5]);
+            addStructMesh('globus', new THREE.SphereGeometry(0.48, 24, 20), createStdMat(0xfb923c), [side * 1.38, -0.02, 0.25], [0.1, side * -0.1, 0], [0.7, 0.9, 1.2]);
+            addStructMesh('thalamus', new THREE.SphereGeometry(0.68, 32, 24), createStdMat(0xfacc15), [side * 0.72, 0.25, -0.45], [0.1, 0, 0], [0.85, 0.95, 1.45]);
+
+            // 海馬・扁桃体
+            const hCurve = new THREE.CatmullRomCurve3([
+                new THREE.Vector3(side * 1.55, -1.2, 0.45), new THREE.Vector3(side * 1.85, -1.05, -0.45),
+                new THREE.Vector3(side * 1.65, -0.7, -1.35), new THREE.Vector3(side * 1.15, -0.1, -1.75),
+                new THREE.Vector3(side * 0.65, 0.45, -1.45)
+            ]);
+            addStructMesh('hippocampus', new THREE.TubeGeometry(hCurve, 36, 0.28, 16, false), createStdMat(0x34d399));
+            addStructMesh('amygdala', new THREE.SphereGeometry(0.32, 24, 20), createStdMat(0xc084fc), [side * 1.55, -1.22, 0.85], [0.2, 0, 0], [0.95, 0.88, 1.25]);
+
+            // 小脳半球
+            addStructMesh('cerebellum', new THREE.SphereGeometry(1.15, 32, 24), createStdMat(0xfb7185, 0.45, 0.05), [side * 1.05, -1.85, -2.65], [0.2, 0, 0], [1.15, 0.88, 1.0]);
+
+            // 主要起始核（黒質・側坐核・青斑核・マイネルト基底核）
+            addStructMesh('sn', new THREE.SphereGeometry(0.2, 16, 16), createStdMat(0xeab308, 0.2, 0.2), [side * 0.48, -0.95, -0.62], [0, 0, side * 0.3], [1.1, 0.65, 1.0]);
+            addStructMesh('nacc', new THREE.SphereGeometry(0.24, 16, 16), createStdMat(0xfda4af, 0.25, 0.1), [side * 0.78, 0.05, 1.48]);
+            addStructMesh('lc', new THREE.SphereGeometry(0.14, 16, 16), createStdMat(0x10b981, 0.2, 0.1), [side * 0.35, -1.58, -1.18]);
+            addStructMesh('nbm', new THREE.SphereGeometry(0.18, 16, 16), createStdMat(0xa855f7, 0.25, 0.1), [side * 0.88, -0.35, 0.75]);
+        });
+
+        // 脳梁・小脳虫部・脳幹・VTA・縫線核
+        const corpusCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(0, 0.95, 1.95), new THREE.Vector3(0, 1.75, 1.0),
+            new THREE.Vector3(0, 1.8, -0.2), new THREE.Vector3(0, 1.45, -1.5), new THREE.Vector3(0, 0.95, -2.0)
+        ]);
+        const corpusGeo = new THREE.TubeGeometry(corpusCurve, 40, 0.35, 16, false);
+        corpusGeo.scale(2.8, 0.72, 1);
+        addStructMesh('corpus', corpusGeo, createStdMat(0xf1f5f9, 0.4, 0.05));
+        addStructMesh('cerebellum', new THREE.SphereGeometry(0.85, 24, 20), createStdMat(0xfb7185, 0.45, 0.05), [0, -1.85, -2.75], null, [0.85, 0.95, 0.95]);
+
+        const stemMat = createStdMat(0x2dd4bf, 0.35, 0.1);
+        addStructMesh('brainstem', new THREE.CylinderGeometry(0.55, 0.48, 0.9, 24), stemMat, [0, -0.85, -0.55], [0.35, 0, 0]);
+        addStructMesh('brainstem', new THREE.SphereGeometry(0.68, 24, 20), stemMat, [0, -1.65, -0.75], [0.25, 0, 0], [1.05, 1.1, 1.0]);
+        addStructMesh('brainstem', new THREE.CylinderGeometry(0.45, 0.34, 2.2, 24), stemMat, [0, -2.95, -1.15], [0.2, 0, 0]);
+
+        addStructMesh('vta', new THREE.SphereGeometry(0.22, 16, 16), createStdMat(0xf97316, 0.2, 0.2), [0, -1.02, -0.45]);
+        // 細分化された縫線核群 (背側・正中・大縫線核)
+        addStructMesh('drn', new THREE.SphereGeometry(0.16, 16, 16), createStdMat(0x06b6d4, 0.2, 0.2), [0, -1.05, -0.78]);
+        addStructMesh('mrn', new THREE.SphereGeometry(0.15, 16, 16), createStdMat(0x0284c7, 0.2, 0.2), [0, -1.55, -0.82], null, [0.85, 1.3, 0.85]);
+        addStructMesh('nrm', new THREE.SphereGeometry(0.15, 16, 16), createStdMat(0x0ea5e9, 0.2, 0.2), [0, -2.55, -1.08], null, [0.85, 1.4, 0.85]);
+
+        // ==========================================
+        // 5. 神経経路（光るチューブ＋アニメーション粒子）構築
+        // ==========================================
+        function addPathwayTube(pathwayId, points, color, radius = 0.06, particleCount = 3, speed = 0.28) {
+            const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(...p)));
+            const tubeGeo = new THREE.TubeGeometry(curve, 36, radius, 10, false);
+            const tubeMat = new THREE.MeshStandardMaterial({
+                color: color,
+                emissive: color,
+                emissiveIntensity: 0.75,
+                roughness: 0.2,
+                transparent: true,
+                opacity: 0.85
+            });
+            const tubeMesh = new THREE.Mesh(tubeGeo, tubeMat);
+            pathwayGroups[pathwayId].add(tubeMesh);
+            pathwayMeshes[pathwayId].push(tubeMesh);
+
+            // 信号方向を示す粒子
+            const pGeo = new THREE.SphereGeometry(radius * 2.1, 12, 12);
+            const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            for (let i = 0; i < particleCount; i++) {
+                const pm = new THREE.Mesh(pGeo, pMat);
+                pathwayGroups[pathwayId].add(pm);
+                pathwayParticles.push({
+                    curve,
+                    mesh: pm,
+                    t: i / particleCount,
+                    speed,
+                    pathwayId
+                });
+            }
+        }
+
+        [-1, 1].forEach(s => {
+            // 1. 黒質線条体路 (黒質 -> 尾状核・被殻)
+            addPathwayTube('nigrostriatal', [[s * 0.48, -0.95, -0.62], [s * 0.9, -0.35, 0.3], [s * 0.9, 0.35, 1.15], [s * 0.82, 0.68, 1.72]], 0xfacc15, 0.06, 3, 0.32);
+            addPathwayTube('nigrostriatal', [[s * 0.48, -0.95, -0.62], [s * 1.15, -0.4, 0.05], [s * 1.85, 0.15, 0.45]], 0xfacc15, 0.055, 2, 0.28);
+
+            // 2. 中脳辺縁系路 (VTA -> 側坐核・扁桃体・海馬)
+            addPathwayTube('mesolimbic', [[0, -1.02, -0.45], [s * 0.45, -0.55, 0.55], [s * 0.78, 0.05, 1.48]], 0xfb923c, 0.055, 3, 0.3);
+            addPathwayTube('mesolimbic', [[0, -1.02, -0.45], [s * 0.9, -1.05, 0.2], [s * 1.55, -1.22, 0.85]], 0xfb923c, 0.05, 2, 0.26);
+            addPathwayTube('mesolimbic', [[0, -1.02, -0.45], [s * 1.1, -0.95, -0.5], [s * 1.75, -1.0, -0.7]], 0xfb923c, 0.045, 2, 0.24);
+
+            // 3. 中脳皮質路 (VTA -> 前頭前皮質)
+            addPathwayTube('mesocortical', [[0, -1.02, -0.45], [s * 0.55, -0.1, 0.95], [s * 0.85, 0.85, 2.35], [s * 0.95, 1.35, 3.25]], 0xf87171, 0.055, 3, 0.3);
+
+            // 5. 背側縫線核 -> 前頭前野・線条体・扁桃体路
+            addPathwayTube('drn_pfc_limbic', [[0, -1.05, -0.78], [s * 0.45, -0.35, 0.4], [s * 0.75, 0.75, 1.9], [s * 0.9, 1.25, 3.15]], 0x22d3ee, 0.05, 3, 0.26);
+            addPathwayTube('drn_pfc_limbic', [[0, -1.05, -0.78], [s * 0.85, -0.4, 0.1], [s * 1.85, 0.15, 0.45]], 0x22d3ee, 0.045, 2, 0.25);
+            addPathwayTube('drn_pfc_limbic', [[0, -1.05, -0.78], [s * 0.8, -1.1, 0.15], [s * 1.55, -1.22, 0.85]], 0x22d3ee, 0.045, 2, 0.23);
+
+            // 6. 正中縫線核 -> 海馬・中隔路
+            addPathwayTube('mrn_hippo', [[0, -1.55, -0.82], [s * 0.65, -0.95, -0.55], [s * 1.55, -0.95, -0.85], [s * 1.65, -0.7, -1.35]], 0x0284c7, 0.05, 3, 0.25);
+            addPathwayTube('mrn_hippo', [[0, -1.55, -0.82], [s * 0.3, -0.5, 0.3], [s * 0.22, 0.45, 1.1]], 0x0284c7, 0.045, 2, 0.24);
+
+            // 8. 青斑核 -> 前頭前野路
+            addPathwayTube('lc_pfc', [[s * 0.35, -1.58, -1.18], [s * 0.5, -0.4, 0.15], [s * 0.78, 0.65, 1.85], [s * 0.88, 1.15, 3.05]], 0x34d399, 0.05, 3, 0.28);
+
+            // 9. 青斑核 -> 辺縁系路 (扁桃体・海馬)
+            addPathwayTube('lc_limbic', [[s * 0.35, -1.58, -1.18], [s * 0.9, -1.2, -0.15], [s * 1.55, -1.22, 0.85]], 0x10b981, 0.048, 2, 0.25);
+            addPathwayTube('lc_limbic', [[s * 0.35, -1.58, -1.18], [s * 1.0, -1.05, -0.8], [s * 1.65, -0.7, -1.35]], 0x10b981, 0.048, 2, 0.24);
+
+            // 10. 青斑核 -> 視床・大脳皮質全体路
+            addPathwayTube('lc_cortex_thal', [[s * 0.35, -1.58, -1.18], [s * 0.65, -0.5, -0.8], [s * 0.72, 0.25, -0.45]], 0x6ee7b7, 0.048, 2, 0.26);
+            addPathwayTube('lc_cortex_thal', [[s * 0.35, -1.58, -1.18], [s * 0.75, 0.2, -0.2], [s * 1.35, 1.9, 0.6], [s * 1.55, 2.35, -0.2]], 0x6ee7b7, 0.045, 3, 0.25);
+
+            // 11. 青斑核 -> 脊髄下行路
+            addPathwayTube('lc_spinal', [[s * 0.35, -1.58, -1.18], [s * 0.25, -2.55, -1.2], [s * 0.18, -3.95, -1.42]], 0x059669, 0.05, 3, 0.3);
+
+            // 12. コリン作動性経路 (マイネルト基底核 -> 大脳皮質・扁桃体)
+            addPathwayTube('cholinergic', [[s * 0.88, -0.35, 0.75], [s * 1.45, 0.85, 1.35], [s * 1.65, 2.05, 1.1]], 0xc084fc, 0.05, 3, 0.26);
+            addPathwayTube('cholinergic', [[s * 0.88, -0.35, 0.75], [s * 1.25, -0.85, 0.85], [s * 1.55, -1.22, 0.85]], 0xc084fc, 0.045, 2, 0.24);
+        });
+
+        // 4. 隆起漏斗路 (視床下部 -> 下垂体方向) 中央の短い経路
+        addPathwayTube('tuberoinfundibular', [[0, -0.35, 0.5], [0, -0.75, 0.68], [0, -1.25, 0.78]], 0xd97706, 0.065, 2, 0.35);
+
+        // 7. 大縫線核 -> 脊髄下行路 (延髄正中 -> 脊髄後角)
+        addPathwayTube('nrm_spinal', [[0, -2.55, -1.08], [0, -3.25, -1.25], [0, -4.1, -1.45]], 0x38bdf8, 0.06, 3, 0.32);
+
+        // ==========================================
+        // 6. UI構築 & イベント管理
+        // ==========================================
+        const structListEl = document.getElementById('structure-list');
+        const pathListEl = document.getElementById('pathway-list');
+        const labelsContainer = document.getElementById('labels-container');
+        const labelElements = {};
+
+        const infoDefault = document.getElementById('info-default');
+        const infoContent = document.getElementById('info-content');
+        const infoDot = document.getElementById('info-color-dot');
+        const infoTitle = document.getElementById('info-title');
+        const infoBadge = document.getElementById('info-badge');
+        const infoEn = document.getElementById('info-en');
+        const infoRoute = document.getElementById('info-route');
+        const infoDesc = document.getElementById('info-desc');
+
+        let activeItem = null; // { type: 'struct'|'path', id }
+        let showLabels = true;
+        let isAnimPlaying = true;
+
+        function setStructHighlight(id, on) {
+            structureMeshes[id]?.forEach(m => {
+                if (id === 'cortex') {
+                    m.material.emissive.setHex(on ? 0x38bdf8 : 0x000000);
+                    m.material.emissiveIntensity = on ? 0.25 : 0;
+                } else {
+                    m.material.emissive.setHex(on ? m.material.color.getHex() : 0x000000);
+                    m.material.emissiveIntensity = on ? 0.6 : 0;
+                }
+            });
+        }
+
+        function setPathHighlight(id, on) {
+            pathwayMeshes[id]?.forEach(m => {
+                m.material.emissiveIntensity = on ? 1.8 : 0.75;
+            });
+        }
+
+        function showInfoCard(data, isPathway) {
+            infoDefault.classList.add('hidden');
+            infoContent.classList.remove('hidden');
+            infoDot.style.backgroundColor = data.hex;
+            infoTitle.textContent = data.name;
+            infoEn.textContent = data.en;
+            infoDesc.textContent = data.desc;
+
+            if (isPathway) {
+                infoBadge.classList.remove('hidden');
+                infoBadge.textContent = data.neurotransmitter;
+                infoRoute.classList.remove('hidden');
+                infoRoute.textContent = `経路: ${data.routeText}`;
+            } else {
+                infoBadge.classList.add('hidden');
+                infoRoute.classList.add('hidden');
+            }
+        }
+
+        function createListRow(data, isPathway) {
+            const item = document.createElement('div');
+            item.className = 'flex items-center justify-between px-2.5 py-2 rounded-xl bg-slate-800/45 hover:bg-slate-700/65 border border-slate-700/40 transition cursor-pointer group';
+
+            const leftLabel = document.createElement('label');
+            leftLabel.className = 'flex items-center gap-2.5 cursor-pointer flex-1 min-w-0';
+
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.checked = data.visible;
+            chk.id = `${isPathway ? 'pchk' : 'schk'}-${data.id}`;
+            chk.className = 'w-4 h-4 rounded border-slate-600 bg-slate-900 cursor-pointer accent-sky-500 flex-shrink-0';
+
+            const dot = document.createElement('span');
+            dot.className = 'w-2.5 h-2.5 rounded-full flex-shrink-0';
+            dot.style.backgroundColor = data.hex;
+            if (isPathway) dot.style.boxShadow = `0 0 8px ${data.hex}`;
+
+            const wrap = document.createElement('div');
+            wrap.className = 'truncate flex-1';
+            const t = document.createElement('div');
+            t.className = 'text-xs font-medium text-slate-200 group-hover:text-white truncate';
+            t.textContent = data.name;
+            const sub = document.createElement('div');
+            sub.className = 'text-[10px] text-slate-400 truncate';
+            sub.textContent = isPathway ? `${data.neurotransmitter} / ${data.en}` : data.en;
+
+            wrap.appendChild(t);
+            wrap.appendChild(sub);
+            leftLabel.appendChild(chk);
+            leftLabel.appendChild(dot);
+            leftLabel.appendChild(wrap);
+            item.appendChild(leftLabel);
+
+            chk.addEventListener('change', e => {
+                data.visible = e.target.checked;
+                if (isPathway) pathwayGroups[data.id].visible = data.visible;
+                else {
+                    brainGroups[data.id].visible = data.visible;
+                    updateLabels();
+                }
+            });
+
+            item.addEventListener('mouseenter', () => {
+                if (isPathway) setPathHighlight(data.id, true);
+                else setStructHighlight(data.id, true);
+                showInfoCard(data, isPathway);
+            });
+            item.addEventListener('mouseleave', () => {
+                const isAct = activeItem && activeItem.id === data.id && activeItem.isPathway === isPathway;
+                if (!isAct) {
+                    if (isPathway) setPathHighlight(data.id, false);
+                    else setStructHighlight(data.id, false);
+                }
+            });
+            item.addEventListener('click', e => {
+                if (e.target.tagName === 'INPUT') return;
+                activeItem = { id: data.id, isPathway };
+                STRUCTURES_DATA.forEach(s => setStructHighlight(s.id, !isPathway && s.id === data.id));
+                PATHWAYS_DATA.forEach(p => setPathHighlight(p.id, isPathway && p.id === data.id));
+                showInfoCard(data, isPathway);
+            });
+
+            return item;
+        }
+
+        // 神経経路を伝達物質ごとのグループで描画
+        PATHWAY_GROUPS.forEach(group => {
+            const groupWrap = document.createElement('div');
+            groupWrap.className = 'space-y-1.5 pt-1';
+
+            const header = document.createElement('div');
+            header.className = 'flex items-center justify-between px-1 pb-0.5 border-b border-slate-700/50';
+
+            const titleWrap = document.createElement('div');
+            titleWrap.className = 'flex items-center gap-1.5';
+            const dot = document.createElement('span');
+            dot.className = 'w-2 h-2 rounded-full';
+            dot.style.backgroundColor = group.hex;
+            dot.style.boxShadow = `0 0 6px ${group.hex}`;
+            const title = document.createElement('span');
+            title.className = 'text-[11px] font-bold text-slate-300 tracking-wide';
+            title.textContent = group.name;
+            titleWrap.appendChild(dot);
+            titleWrap.appendChild(title);
+
+            const groupBtns = document.createElement('div');
+            groupBtns.className = 'flex gap-1';
+            const onBtn = document.createElement('button');
+            onBtn.className = 'px-1.5 py-0.5 text-[9px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60 transition';
+            onBtn.textContent = 'ON';
+            const offBtn = document.createElement('button');
+            offBtn.className = 'px-1.5 py-0.5 text-[9px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60 transition';
+            offBtn.textContent = 'OFF';
+
+            const groupItems = PATHWAYS_DATA.filter(p => p.group === group.id);
+            onBtn.addEventListener('click', () => {
+                groupItems.forEach(p => {
+                    p.visible = true;
+                    pathwayGroups[p.id].visible = true;
+                    document.getElementById(`pchk-${p.id}`).checked = true;
+                });
+            });
+            offBtn.addEventListener('click', () => {
+                groupItems.forEach(p => {
+                    p.visible = false;
+                    pathwayGroups[p.id].visible = false;
+                    document.getElementById(`pchk-${p.id}`).checked = false;
+                });
+            });
+
+            groupBtns.appendChild(onBtn);
+            groupBtns.appendChild(offBtn);
+            header.appendChild(titleWrap);
+            header.appendChild(groupBtns);
+            groupWrap.appendChild(header);
+
+            groupItems.forEach(p => groupWrap.appendChild(createListRow(p, true)));
+            pathListEl.appendChild(groupWrap);
+        });
+
+        STRUCTURES_DATA.forEach(s => {
+            structListEl.appendChild(createListRow(s, false));
+            const lbl = document.createElement('div');
+            lbl.className = 'brain-label';
+            lbl.innerHTML = `<div class="brain-label-inner" style="color:#f8fafc;">
+                <span class="brain-label-dot" style="background:${s.hex}; box-shadow:0 0 6px ${s.hex};"></span>
+                <span>${s.name.split('（')[0].split(' (')[0]}</span>
+            </div>`;
+            labelsContainer.appendChild(lbl);
+            labelElements[s.id] = lbl;
+        });
+
+        // タブ切り替え
+        const tabPath = document.getElementById('tab-pathways');
+        const tabStruct = document.getElementById('tab-structures');
+        const panelPath = document.getElementById('panel-pathways');
+        const panelStruct = document.getElementById('panel-structures');
+
+        tabPath.addEventListener('click', () => {
+            tabPath.classList.add('active'); tabStruct.classList.remove('active');
+            panelPath.classList.remove('hidden'); panelStruct.classList.add('hidden');
+        });
+        tabStruct.addEventListener('click', () => {
+            tabStruct.classList.add('active'); tabPath.classList.remove('active');
+            panelStruct.classList.remove('hidden'); panelPath.classList.add('hidden');
+        });
+
+        // 一括表示ボタン
+        document.getElementById('btn-pathways-on').addEventListener('click', () => {
+            PATHWAYS_DATA.forEach(p => { p.visible = true; pathwayGroups[p.id].visible = true; document.getElementById(`pchk-${p.id}`).checked = true; });
+        });
+        document.getElementById('btn-pathways-off').addEventListener('click', () => {
+            PATHWAYS_DATA.forEach(p => { p.visible = false; pathwayGroups[p.id].visible = false; document.getElementById(`pchk-${p.id}`).checked = false; });
+        });
+        document.getElementById('btn-struct-all').addEventListener('click', () => {
+            STRUCTURES_DATA.forEach(s => { s.visible = true; brainGroups[s.id].visible = true; document.getElementById(`schk-${s.id}`).checked = true; });
+            updateLabels();
+        });
+        document.getElementById('btn-struct-off').addEventListener('click', () => {
+            STRUCTURES_DATA.forEach(s => { s.visible = false; brainGroups[s.id].visible = false; document.getElementById(`schk-${s.id}`).checked = false; });
+            updateLabels();
+        });
+        document.getElementById('btn-struct-deep').addEventListener('click', () => {
+            STRUCTURES_DATA.forEach(s => { const show = s.id !== 'cortex'; s.visible = show; brainGroups[s.id].visible = show; document.getElementById(`schk-${s.id}`).checked = show; });
+            updateLabels();
+        });
+
+        // スライダー・ラベル・アニメーション制御
+        const opacitySlider = document.getElementById('cortex-opacity');
+        const opacityValue = document.getElementById('opacity-value');
+        opacitySlider.addEventListener('input', e => {
+            const v = parseFloat(e.target.value);
+            cortexMat.opacity = v;
+            opacityValue.textContent = `${Math.round(v * 100)}%`;
+        });
+
+        document.getElementById('toggle-labels').addEventListener('change', e => {
+            showLabels = e.target.checked;
+            updateLabels();
+        });
+
+        const animBtn = document.getElementById('btn-toggle-anim');
+        const animIcon = document.getElementById('anim-icon');
+        const animText = document.getElementById('anim-text');
+        animBtn.addEventListener('click', () => {
+            isAnimPlaying = !isAnimPlaying;
+            animIcon.textContent = isAnimPlaying ? '⏸' : '▶';
+            animText.textContent = isAnimPlaying ? '信号を一時停止' : '信号を再生';
+        });
+
+        // カメラ視点移動
+        let targetCamPos = null;
+        document.querySelectorAll('.view-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const v = btn.dataset.view;
+                if (v === 'reset') targetCamPos = DEFAULT_CAM_POS.clone();
+                else if (v === 'front') targetCamPos = new THREE.Vector3(0, 0.5, 13.5);
+                else if (v === 'side') targetCamPos = new THREE.Vector3(13.5, 0.5, -0.2);
+                else if (v === 'top') targetCamPos = new THREE.Vector3(0, 14.5, 0.5);
+            });
+        });
+        controls.addEventListener('start', () => { targetCamPos = null; });
+
+        // モバイル用サイドバー開閉
+        const sidebar = document.getElementById('sidebar');
+        const openBtn = document.getElementById('open-sidebar-btn');
+        document.getElementById('toggle-sidebar-btn').addEventListener('click', () => {
+            sidebar.classList.add('-translate-x-[120%]'); openBtn.classList.remove('hidden');
+        });
+        openBtn.addEventListener('click', () => {
+            sidebar.classList.remove('-translate-x-[120%]'); openBtn.classList.add('hidden');
+        });
+
+        // 3Dラベル投影
+        const tempVec = new THREE.Vector3();
+        function updateLabels() {
+            const w = window.innerWidth, h = window.innerHeight;
+            STRUCTURES_DATA.forEach(s => {
+                const el = labelElements[s.id];
+                if (!showLabels || !s.visible) { el.style.opacity = '0'; return; }
+                tempVec.set(...s.labelPos).project(camera);
+                if (tempVec.z > 1) { el.style.opacity = '0'; return; }
+                el.style.left = `${(tempVec.x * 0.5 + 0.5) * w}px`;
+                el.style.top = `${(-(tempVec.y * 0.5) + 0.5) * h}px`;
+                el.style.opacity = '1';
+            });
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // アニメーションループ
+        let lastTime = performance.now();
+        function animate() {
+            requestAnimationFrame(animate);
+            const now = performance.now();
+            const dt = Math.min((now - lastTime) / 1000, 0.05);
+            lastTime = now;
+
+            if (isAnimPlaying) {
+                pathwayParticles.forEach(p => {
+                    if (!pathwayGroups[p.pathwayId].visible) return;
+                    p.t = (p.t + p.speed * dt) % 1;
+                    p.curve.getPointAt(p.t, p.mesh.position);
+                });
+            }
+
+            if (targetCamPos) {
+                camera.position.lerp(targetCamPos, 0.08);
+                controls.target.lerp(new THREE.Vector3(0, 0, -0.2), 0.08);
+                if (camera.position.distanceTo(targetCamPos) < 0.05) targetCamPos = null;
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+            updateLabels();
+        }
+
+        window.onload = function () {
+            // 初期粒子位置を反映
+            pathwayParticles.forEach(p => p.curve.getPointAt(p.t, p.mesh.position));
+            animate();
+        };
+    </script>
+</body>
+</html>
